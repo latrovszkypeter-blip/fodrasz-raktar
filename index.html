@@ -294,12 +294,13 @@ tbody tr:hover td { filter: brightness(0.97); }
     <div style="font-size:13px;color:var(--text3);text-align:center;margin-bottom:28px;">Admin belépés</div>
     <div style="margin-bottom:14px;">
       <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:5px;">Jelszó</label>
-      <input type="password" id="admin-pw" placeholder="Add meg a jelszót" 
+      <input type="text" name="username" value="medúza admin" autocomplete="username" hidden aria-hidden="true" tabindex="-1" />
+      <input type="password" id="admin-pw" name="password" autocomplete="current-password" placeholder="Add meg a jelszót" 
         style="width:100%;padding:11px 13px;font-size:14px;font-family:DM Sans,sans-serif;border-radius:var(--radius);border:1px solid var(--border);outline:none;box-sizing:border-box;"
         onkeydown="if(event.key==='Enter')adminBelep()" />
     </div>
     <div id="admin-hiba" style="color:#991b1b;font-size:13px;text-align:center;min-height:20px;margin-bottom:10px;"></div>
-    <button onclick="adminBelep()" style="width:100%;padding:12px;font-size:14px;font-weight:600;font-family:DM Sans,sans-serif;border-radius:var(--radius);border:none;background:var(--accent);color:white;cursor:pointer;">
+    <button id="admin-belep-gomb" onclick="adminBelep()" style="width:100%;padding:12px;font-size:14px;font-weight:600;font-family:DM Sans,sans-serif;border-radius:var(--radius);border:none;background:var(--accent);color:white;cursor:pointer;">
       Belépés
     </button>
   </div>
@@ -316,7 +317,7 @@ tbody tr:hover td { filter: brightness(0.97); }
     </div>
     <div>
       <div class="logo-name">Fodrász Raktár</div>
-      <div class="logo-sub">Készlet &amp; bérlő kezelő · v6.4 <span id="backend-verzio-cimke" style="opacity:.8;"></span></div>
+      <div class="logo-sub">Készlet &amp; bérlő kezelő · v7.0 <span id="backend-verzio-cimke" style="opacity:.8;"></span></div>
     </div>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -328,6 +329,7 @@ tbody tr:hover td { filter: brightness(0.97); }
       <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
       Frissítés
     </button>
+    <button class="btn" onclick="adminKilep()" title="Kijelentkezés erről az eszközről" style="padding:8px 12px;">Kilépés</button>
   </div>
 </div>
 
@@ -1005,18 +1007,20 @@ function fixDatum(d){
   return s;
 }
 
-const VART_BACKEND_VERZIO = '6.4'; // a Code.gs BACKEND_VERZIO értéke // a Code.gs-ben lévő BACKEND_VERZIO értéke
+const VART_BACKEND_VERZIO = '7.0'; // a Code.gs-ben lévő BACKEND_VERZIO értéke
 
 // ---------- HELYI GYORSÍTÓTÁR ----------
 // A legutóbbi adatokat elmentjük a böngészőbe, így a következő indításnál
 // azonnal látszik minden, míg a friss adat a háttérben megérkezik.
-const CACHE_KULCS = 'raktar_cache_v5';
+const CACHE_KULCS = 'raktar_cache_v7';
+// A régi gyorsítótárakban a PIN-kódok is benne voltak - töröljük őket
+try{ ['raktar_cache_v5','berlo_cache_v5'].forEach(function(k){ localStorage.removeItem(k); }); }catch(e){}
 
 function cacheMent(){
   try{
     localStorage.setItem(CACHE_KULCS, JSON.stringify({
       ido: Date.now(),
-      termekek: products, berlok: berlok, eladasok: eladas,
+      termekek: products, berlok: berlok.map(b=>Object.assign({}, b, {pin:undefined})), eladasok: eladas,
       rendelesek: rendelesek, berleti: berleti, bevetelezes: bevetelezes
     }));
   }catch(e){ /* tele a tároló - nem baj, csak gyorsítótár */ }
@@ -1043,7 +1047,9 @@ function alkalmazAdatokat(data){
     min:Number(p.min)||0, besar:Number(p.besar)||0, elar:Number(p.elar)||0, fogyasztoiar:Number(p.fogyasztoiar)||0
   }));
   berlok = (data.berlok||[]).map(b=>({
-    id:Number(b.id), nev:String(b.nev||''), adoszam:String(b.adoszam||''), telefon:String(b.telefon||''), pin:String(b.pin||'').trim()
+    id:Number(b.id), nev:String(b.nev||''), adoszam:String(b.adoszam||''), telefon:String(b.telefon||''),
+    // undefined = nem ismert (gyorsítótárból jött); mentéskor a szerver a meglévőt tartja meg
+    pin: b.pin===undefined ? undefined : String(b.pin||'').trim()
   })).filter(b=>b.id && b.nev);
   bevetelezes = (data.bevetelezes||[]).map(x=>({
     id:Number(x.id), datum:String(x.datum||'').slice(0,10), termekId:Number(x.termekId)||0,
@@ -1092,6 +1098,7 @@ function ellenorizBackendVerzio(v){
 }
 
 async function loadFromSheet(silent){
+  if(!belepoToken()) return; // belépés nélkül nincs mit betölteni
   if(isSaving) return; // Ne töltsük felül ha épp mentés folyik
   isLoading=false;
   if(!silent) renderKeszlet();
@@ -1099,10 +1106,12 @@ async function loadFromSheet(silent){
     showSyncStatus('Betöltés...', false);
     const kezdet = Date.now();
     // Olvasás: ha a Google átmenetileg HTML hibaoldalt küld, kétszer újrapróbáljuk
-    const data = await kerdezJson(SCRIPT_URL + '?action=getAll', { idokorlat: 30000, ujraprobak: 2 });
+    const data = await kerdezJson(apiUrl('getAll'), { idokorlat: 30000, ujraprobak: 2 });
     utolsoBetoltesMp = ((Date.now()-kezdet)/1000).toFixed(1);
     console.log('Betöltés ideje: ' + utolsoBetoltesMp + ' mp');
+    if(belepesKell(data)) return;
     if(data.error){ throw new Error(data.error); }
+    if(data.ujToken) belepoMent(data.ujToken);
     rejtBetoltesiHiba();
     ellenorizBackendVerzio(data.backendVerzio);
     if(data.figyelmeztetes) console.warn('Backend figyelmeztetés:', data.figyelmeztetes);
@@ -1191,7 +1200,7 @@ async function saveBerlokToSheet(){
   }
 }
 
-console.log('Fodrász Raktár – Admin felület v6.4');
+console.log('Fodrász Raktár – Admin felület v7.0');
 // ============================================================
 // HÁLÓZATI RÉTEG
 // Az Apps Script időnként HTML hibaoldalt küld JSON helyett
@@ -1253,6 +1262,29 @@ async function kerdezJson(url, opciok){
   throw utolsoHiba || new Error('Ismeretlen hálózati hiba');
 }
 
+// ---------- BELÉPŐ (token) ----------
+// A jelszót a szerver ellenőrzi, és 12 órás belépőt ad vissza. Ezt minden
+// kéréshez csatoljuk. A böngészőlap bezárásakor magától törlődik.
+const TOKEN_KULCS = 'admin_token';
+let _token = '';
+try{ _token = sessionStorage.getItem(TOKEN_KULCS) || ''; }catch(e){}
+function belepoToken(){ return _token; }
+function belepoMent(t){
+  _token = t || '';
+  try{ if(_token) sessionStorage.setItem(TOKEN_KULCS, _token); else sessionStorage.removeItem(TOKEN_KULCS); }catch(e){}
+}
+function apiUrl(action){
+  return SCRIPT_URL + '?action=' + action + '&token=' + encodeURIComponent(belepoToken());
+}
+// Ha a szerver szerint lejárt a belépő, visszahozza a belépő ablakot.
+// Az oldal NEM töltődik újra, így a félbehagyott munka megmarad.
+function belepesKell(data){
+  if(!data || !/^BELEPES_KELL/.test(data.error||'')) return false;
+  belepoMent('');
+  mutatBelepes('Lejárt a belépés, add meg újra a jelszót.');
+  return true;
+}
+
 function irasJelzes(szoveg){ try{ showSyncStatus(szoveg, false); }catch(e){} }
 
 function ujMuveletId(){
@@ -1269,17 +1301,22 @@ async function apiCall(action, payload){
   const encoded = encodeURIComponent(jsonStr);
   let data;
   if(encoded.length < 6000){
-    data = await kerdezJson(SCRIPT_URL + '?action=' + action + '&data=' + encoded,
+    data = await kerdezJson(apiUrl(action) + '&data=' + encoded,
                             { idokorlat: 30000, ujraprobak: 1, jelzes: irasJelzes });
   } else {
     const params = new URLSearchParams();
     params.append('action', action);
+    params.append('token', belepoToken());
     params.append('data', jsonStr);
     data = await kerdezJson(SCRIPT_URL, { idokorlat: 30000, ujraprobak: 1, jelzes: irasJelzes, fetchOpciok: {
       method: 'POST',
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},
       body: params.toString()
     }});
+  }
+  if(belepesKell(data)){
+    alert('Lejárt a belépésed, ezért ez a művelet NEM lett elmentve.\n\nLépj be újra, és ismételd meg. A kosár és a kitöltött mezők megmaradtak.');
+    const h = new Error('Lejárt a belépés'); h.belepes = true; throw h;
   }
   if(data.error) throw new Error(data.error);
   if(data.ismetelt) console.log('A szerver jelezte: ez a művelet már korábban lefutott (nem duplikálódott).');
@@ -1299,7 +1336,9 @@ async function apiMuvelet(action, payload, onSuccess){
     console.error(err);
     isSaving = false;
     showSyncStatus('Mentési hiba', true);
-    if(err.visszafogas){
+    if(err.belepes){
+      // az apiCall már jelezte, a belépő ablak nyitva van
+    } else if(err.visszafogas){
       alert('A Google átmenetileg visszafogta a rendszert.\n\n' +
             'Ez néhány sűrű kérés után szokott előfordulni, és magától elmúlik.\n\n' +
             'Várj 1-2 percet, és próbáld újra. A művelet egyedi azonosítót kapott, ' +
@@ -3769,7 +3808,8 @@ async function betoltLomtar(eroltetett){
   if(!eroltetett && !lomtarElavult) return;
   lomtarTolt = true;
   try{
-    const data = await kerdezJson(SCRIPT_URL + '?action=getLomtar', { idokorlat: 30000, ujraprobak: 2 });
+    const data = await kerdezJson(apiUrl('getLomtar'), { idokorlat: 30000, ujraprobak: 2 });
+    if(belepesKell(data)) return;
     if(data.error) throw new Error(data.error);
     lomtar = (data.lomtar||[]);
     lomtarElavult = false;
@@ -4017,17 +4057,22 @@ function renderBerlok(){
 }
 function openBerloAdd(){editBid=null;document.getElementById('berloModalTitle').textContent='Új bérlő';
   ['b-nev','b-adoszam','b-telefon','b-pin'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('b-pin').placeholder='pl. 1234';
   document.getElementById('berloModal').style.display='flex';}
 function openBerloEdit(id){editBid=id;const b=berlok.find(x=>x.id===id);
   document.getElementById('berloModalTitle').textContent='Bérlő szerkesztése';
   document.getElementById('b-nev').value=b.nev;document.getElementById('b-adoszam').value=b.adoszam||'';
   document.getElementById('b-telefon').value=b.telefon||'';document.getElementById('b-pin').value=b.pin||'';
+  document.getElementById('b-pin').placeholder=b.pin===undefined?'változatlan':'pl. 1234';
   document.getElementById('berloModal').style.display='flex';}
 function closeBerlo(){document.getElementById('berloModal').style.display='none';}
 function saveBerlo(){
   const nev=document.getElementById('b-nev').value.trim();
   if(!nev){alert('Add meg a bérlő nevét!');return;}
-  const obj={nev,adoszam:document.getElementById('b-adoszam').value.trim(),telefon:document.getElementById('b-telefon').value.trim(),pin:document.getElementById('b-pin').value.trim()};
+  const pinMezo=document.getElementById('b-pin').value.trim();
+  if(pinMezo && !/^\d{4}$/.test(pinMezo)){alert('A PIN pontosan 4 számjegy legyen!');return;}
+  const regi=editBid?berlok.find(x=>x.id===editBid):null;
+  const obj={nev,adoszam:document.getElementById('b-adoszam').value.trim(),telefon:document.getElementById('b-telefon').value.trim(),pin:(!pinMezo && regi && regi.pin===undefined)?undefined:pinMezo};
   if(editBid){const i=berlok.findIndex(x=>x.id===editBid);berlok[i]={...berlok[i],...obj};}
   else berlok.push({id:nextBid++,...obj});
   closeBerlo();renderBerlok();
@@ -4390,7 +4435,8 @@ window.addEventListener('focus', frissitHaKell);
 
 
 // ADMIN BEJELENTKEZÉS
-const ADMIN_JELSZO = '90meduza90'; // Ezt változtasd meg!
+// A jelszó NEM itt van: a szerver ellenőrzi (Apps Script → Projektbeállítások →
+// Szkripttulajdonságok → ADMIN_JELSZO).
 
 function inditasAdatok(){
   // 1. lépés: a mentett adatok AZONNAL megjelennek (nincs üres képernyő)
@@ -4417,28 +4463,64 @@ function cacheKoraMp(){
   }catch(e){ return 1e9; }
 }
 
-function adminBelep(){
-  const pw = document.getElementById('admin-pw').value;
-  if(pw === ADMIN_JELSZO){
-    document.getElementById('admin-login').style.display = 'none';
-    document.getElementById('admin-app').style.display = 'block';
-    sessionStorage.setItem('admin_auth', '1');
-    inditasAdatok();
-  } else {
-    document.getElementById('admin-hiba').textContent = 'Hibás jelszó!';
-    document.getElementById('admin-pw').value = '';
-    setTimeout(()=>{ document.getElementById('admin-hiba').textContent=''; }, 2000);
+function mutatBelepes(uzenet){
+  document.getElementById('admin-app').style.display = 'none';
+  document.getElementById('admin-login').style.display = 'flex';
+  document.getElementById('admin-hiba').textContent = uzenet || '';
+}
+
+function mutatAlkalmazas(){
+  document.getElementById('admin-login').style.display = 'none';
+  document.getElementById('admin-app').style.display = 'block';
+  inditasAdatok();
+}
+
+async function adminBelep(){
+  const mezo = document.getElementById('admin-pw');
+  const gomb = document.getElementById('admin-belep-gomb');
+  const hiba = document.getElementById('admin-hiba');
+  if(gomb.disabled) return;
+  if(!mezo.value){ hiba.textContent = 'Add meg a jelszót!'; return; }
+  gomb.disabled = true; gomb.textContent = 'Belépés...'; hiba.textContent = '';
+  try{
+    const params = new URLSearchParams();
+    params.append('action', 'adminBelepes');
+    params.append('data', JSON.stringify({ jelszo: mezo.value }));
+    const data = await kerdezJson(SCRIPT_URL, { idokorlat: 30000, ujraprobak: 0, fetchOpciok: {
+      method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: params.toString()
+    }});
+    if(data.token){
+      mezo.value = '';
+      belepoMent(data.token);
+      mutatAlkalmazas();
+    } else if(data.error === 'HIBAS'){
+      hiba.textContent = 'Hibás jelszó!';
+      mezo.value = ''; mezo.focus();
+    } else if(/Ismeretlen action/.test(data.error||'')){
+      hiba.textContent = 'A szerveren még a régi Code.gs fut. Publikáld újra (Új verzió)!';
+    } else {
+      hiba.textContent = String(data.error||'Ismeretlen hiba').replace(/^[A-Z_]+: /,'');
+    }
+  }catch(err){
+    console.error(err);
+    hiba.textContent = err.visszafogas ? 'A Google átmenetileg visszafogta a rendszert. Próbáld újra 1-2 perc múlva.'
+                                       : 'Nem érhető el a szerver. Próbáld újra!';
+  } finally {
+    gomb.disabled = false; gomb.textContent = 'Belépés';
   }
 }
 
+// Kilépés: a belépő és a gépen tárolt adatok is törlődnek (a mentetlen kosár marad)
+function adminKilep(){
+  if(isSaving){ alert('Épp fut egy mentés, várd meg a végét!'); return; }
+  belepoMent('');
+  try{ localStorage.removeItem(CACHE_KULCS); }catch(e){}
+  location.reload();
+}
+
 // Ellenőrzés oldal betöltésekor
-(function(){
-  if(sessionStorage.getItem('admin_auth') === '1'){
-    document.getElementById('admin-login').style.display = 'none';
-    document.getElementById('admin-app').style.display = 'block';
-    inditasAdatok();
-  }
-})();
+try{ sessionStorage.removeItem('admin_auth'); }catch(e){}
+if(belepoToken()) mutatAlkalmazas();
 
 </script>
 

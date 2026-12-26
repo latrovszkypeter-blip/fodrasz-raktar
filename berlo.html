@@ -126,7 +126,7 @@ body { font-family: 'DM Sans', sans-serif; background: var(--bg); color: var(--t
 <!-- BEJELENTKEZÉS - 1. lépés: bérlő választás -->
 <div id="step-valaszt" class="login-wrap">
   <div class="login-card">
-    <div style="position:fixed;bottom:8px;right:12px;font-size:11px;color:var(--text3);opacity:.75;">v6.2</div>
+    <div style="position:fixed;bottom:8px;right:12px;font-size:11px;color:var(--text3);opacity:.75;">v7.0</div>
     <div class="login-logo">
       <svg width="24" height="24" fill="none" viewBox="0 0 24 24" stroke="white" stroke-width="1.8">
         <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/>
@@ -376,12 +376,13 @@ const JUTALEK_PCT = 18;
 const CSAK_BERLOI_KAT = ['COLOR GEL OILS','SHADES EQ','SHADES ALK','OXYDANTS','LIGHTENERS','HAJÁPOLÓK SZALONHASZNÁLATRA'];
 
 let products = [], berlok = [], eladas = [], rendelesek = [];
-const APP_VERZIO = '6.2';
+const APP_VERZIO = '7.0';
 console.log('Fodrász Raktár – Bérlői felület v' + APP_VERZIO);
 let bejelentkezettBerlo = null;
 let nextRid = 1;
 let valasztottBerloId = null;
 let pinBuffer = '';
+let pinEllenorzes = false; // épp a szerver válaszára várunk
 let currentTipus = 'berlo';
 let nextEid = 1;
 
@@ -457,47 +458,62 @@ async function kerdezJson(url, opciok){
 
 function irasJelzes(szoveg){ try{ showSync(szoveg, false); }catch(e){} }
 
-// ---------- HELYI GYORSÍTÓTÁR ----------
-const B_CACHE_KULCS = 'berlo_cache_v5';
+// ---------- BELÉPŐ (token) ÉS GYORSÍTÓTÁR ----------
+// A PIN-t a szerver ellenőrzi. Belépéskor 12 órás belépőt és CSAK a bérlő saját
+// adatait kapjuk meg. Mindkettő a böngészőlap bezárásakor törlődik.
+const B_BELEPO_KULCS = 'berlo_belepo';   // {token, berlo:{id,nev}}
+const B_CACHE_KULCS = 'berlo_cache_v7';
+const B_LISTA_KULCS = 'berlo_lista_v7';  // csak nevek, a belépő képernyőhöz
+// A régi gyorsítótárakban mindenki adata és PIN-kódja benne volt - töröljük
+try{ ['berlo_cache_v5','raktar_cache_v5'].forEach(function(k){ localStorage.removeItem(k); }); }catch(e){}
+
+let bToken = '';
+
+function bBelepoMent(token){
+  bToken = token || '';
+  try{
+    if(bToken && bejelentkezettBerlo) sessionStorage.setItem(B_BELEPO_KULCS, JSON.stringify({token:bToken, berlo:bejelentkezettBerlo}));
+    else { sessionStorage.removeItem(B_BELEPO_KULCS); sessionStorage.removeItem(B_CACHE_KULCS); }
+  }catch(e){}
+}
+
+// Ha a szerver szerint lejárt a belépő, visszavisz a PIN-hez. A kosár megmarad.
+function bBelepesKell(data){
+  if(!data || !/^BELEPES_KELL/.test(data.error||'')) return false;
+  const id = bejelentkezettBerlo && bejelentkezettBerlo.id;
+  kijelentkezes();
+  if(id && berlok.some(function(b){return b.id===id;})){
+    berloValaszt(id);
+    document.getElementById('pin-error').textContent = 'Lejárt a belépés, add meg újra a PIN-t.';
+  }
+  return true;
+}
 
 function cacheMent(){
   try{
-    localStorage.setItem(B_CACHE_KULCS, JSON.stringify({
-      ido: Date.now(), termekek: products, berlok: berlok,
-      eladasok: eladas, rendelesek: rendelesek
+    sessionStorage.setItem(B_CACHE_KULCS, JSON.stringify({
+      ido: Date.now(), termekek: products, eladasok: eladas, rendelesek: rendelesek
     }));
   }catch(e){}
 }
 
-function bCacheKoraMp(){
-  try{
-    const c = JSON.parse(localStorage.getItem(B_CACHE_KULCS) || '{}');
-    return c.ido ? (Date.now() - c.ido) / 1000 : 1e9;
-  }catch(e){ return 1e9; }
-}
-
 function cacheBetolt(){
   try{
-    const nyers = localStorage.getItem(B_CACHE_KULCS);
-    if(!nyers) return false;
-    const c = JSON.parse(nyers);
-    if(!c || !c.termekek || !c.termekek.length) return false;
+    const c = JSON.parse(sessionStorage.getItem(B_CACHE_KULCS) || 'null');
+    if(!c || !c.termekek || !c.termekek.length) return 0;
     alkalmazAdatokat(c);
-    return true;
-  }catch(e){ return false; }
+    return c.ido || 1;
+  }catch(e){ return 0; }
 }
 
 function alkalmazAdatokat(data){
   products = (data.termekek||[]).map(p=>({
     id:Number(p.id), nev:p.nev, kat:p.kat, keszlet:Number(p.keszlet)||0,
-    besar:Number(p.besar)||0, elar:Number(p.elar)||0, fogyasztoiar:Number(p.fogyasztoiar)||0
-  }));
-  berlok = (data.berlok||[]).map(b=>({
-    id:Number(b.id), nev:b.nev, pin:b.pin||'', adoszam:b.adoszam||'', telefon:b.telefon||''
+    elar:Number(p.elar)||0, fogyasztoiar:Number(p.fogyasztoiar)||0
   }));
   eladas = (data.eladasok||[]).map(e=>({
     id:Number(e.id), berloId:Number(e.berloId), termekId:Number(e.termekId),
-    db:Number(e.db)||0, ar:Number(e.ar)||0, besar:Number(e.besar)||0,
+    db:Number(e.db)||0, ar:Number(e.ar)||0,
     datum:fixDatum(e.datum), megjegyzes:e.megjegyzes||'',
     tipus:e.tipus||'berlo',
     jutalekOsszeg:Number(e.jutalekOsszeg)||0,
@@ -516,20 +532,44 @@ function alkalmazAdatokat(data){
   nextRid = rendelesek.length ? Math.max(...rendelesek.map(r=>r.id))+1 : 1;
 }
 
-// BETÖLTÉS
-async function loadData(silent){
-  if(!silent) document.getElementById('berlo-select-list').innerHTML='<div class="empty-state">Kapcsolódás...</div>';
+// BELÉPETT BÉRLŐ ADATAINAK FRISSÍTÉSE (csak a saját sorai)
+async function loadData(){
+  if(!bToken) return;
   try{
     const kezdetIdo = Date.now();
     // Olvasás: átmeneti Google-hiba esetén kétszer újrapróbáljuk
-    const data = await kerdezJson(SCRIPT_URL + '?action=getAll', { idokorlat: 30000, ujraprobak: 2 });
+    const data = await kerdezJson(SCRIPT_URL + '?action=berloAdat&token=' + encodeURIComponent(bToken), { idokorlat: 30000, ujraprobak: 2 });
+    if(!bejelentkezettBerlo || bBelepesKell(data)) return;
     if(data.error) throw new Error(data.error);
     console.log('Betöltés ideje: ' + ((Date.now()-kezdetIdo)/1000).toFixed(1) + ' mp');
+    if(data.ujToken) bBelepoMent(data.ujToken);
     alkalmazAdatokat(data);
     cacheMent();
     bUtolsoFrissites = Date.now();
-    try{ renderBerloList(); } catch(e){ console.error('renderBerloList hiba:', e); }
-    if(bejelentkezettBerlo) bUpdateKatLista();
+    bUpdateKatLista();
+    bRenderNaplo();
+    bRenderJutalek();
+    brRenderSajat();
+  } catch(err){
+    console.error(err);
+    showSync('Nem sikerült frissíteni – a legutóbbi adatok látszanak', true);
+  }
+}
+
+function listaAtvesz(lista){
+  berlok = (lista||[]).map(function(b){ return { id:Number(b.id), nev:String(b.nev||'') }; })
+    .filter(function(b){ return b.id && b.nev; });
+}
+
+// NÉVLISTA a belépő képernyőhöz (belépés előtt mást nem ad a szerver)
+async function loadLista(silent){
+  if(!silent) document.getElementById('berlo-select-list').innerHTML='<div class="empty-state">Kapcsolódás...</div>';
+  try{
+    const data = await kerdezJson(SCRIPT_URL + '?action=berloLista', { idokorlat: 30000, ujraprobak: 2 });
+    if(data.error) throw new Error(data.error);
+    listaAtvesz(data.berlok);
+    try{ localStorage.setItem(B_LISTA_KULCS, JSON.stringify(berlok)); }catch(e){}
+    renderBerloList();
   } catch(err){
     console.error(err);
     const halozati = (err.name === 'AbortError' || err.name === 'TypeError' || /Failed to fetch|NetworkError|Load failed/i.test(err.message||''));
@@ -539,15 +579,14 @@ async function loadData(silent){
     const reszlet = halozati
       ? 'Ellenőrizd az internetkapcsolatot, majd töltsd újra az oldalt.'
       : (err.message || String(err));
-    // Ha van mentett adat, abból dolgozhat tovább a bérlő
     const vanAdat = berlok && berlok.length;
     document.getElementById('berlo-select-list').innerHTML =
       '<div style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;border-radius:var(--radius);padding:14px;text-align:left;font-size:13px;">' +
         '<div style="font-weight:600;margin-bottom:6px;">' + cim + '</div>' +
         '<div style="margin-bottom:10px;word-break:break-word;">' + reszlet + '</div>' +
-        '<button onclick="loadData()" style="padding:9px 14px;font:600 13px inherit;border:none;border-radius:8px;background:#991b1b;color:#fff;cursor:pointer;">Újrapróbálom</button>' +
+        '<button onclick="loadLista()" style="padding:9px 14px;font:600 13px inherit;border:none;border-radius:8px;background:#991b1b;color:#fff;cursor:pointer;">Újrapróbálom</button>' +
       '</div>' +
-      (vanAdat ? '<div style="font-size:12px;color:var(--text3);margin-top:10px;">Alább a legutóbb mentett adatok láthatók – rögzíteni csak sikeres kapcsolódás után tudsz.</div>' : '');
+      (vanAdat ? '<div style="font-size:12px;color:var(--text3);margin-top:10px;">A belépéshez kapcsolat kell – próbáld újra.</div>' : '');
     if(vanAdat){ try{ renderBerloListBele(); }catch(e){} }
   }
 }
@@ -580,10 +619,11 @@ async function berloMentes(ujEladasok, ujRendelesek, keszletValtozas){
   const encoded = encodeURIComponent(jsonStr);
   var data;
   if(encoded.length < 6000){
-    data = await kerdezJson(SCRIPT_URL + '?action=berloRogzit&data=' + encoded, { idokorlat: 30000, ujraprobak: 1, jelzes: irasJelzes });
+    data = await kerdezJson(SCRIPT_URL + '?action=berloRogzit&token=' + encodeURIComponent(bToken) + '&data=' + encoded, { idokorlat: 30000, ujraprobak: 1, jelzes: irasJelzes });
   } else {
     const params = new URLSearchParams();
     params.append('action', 'berloRogzit');
+    params.append('token', bToken);
     params.append('data', jsonStr);
     data = await kerdezJson(SCRIPT_URL, { idokorlat: 30000, ujraprobak: 1, jelzes: irasJelzes, fetchOpciok: {
       method: 'POST',
@@ -591,6 +631,7 @@ async function berloMentes(ujEladasok, ujRendelesek, keszletValtozas){
       body: params.toString()
     }});
   }
+  if(bBelepesKell(data)){ const h = new Error('Lejárt a belépés'); h.belepes = true; throw h; }
   if(data.error) throw new Error(data.error);
 
   // GYORSÍTÁS: a helyi állapotot magunk frissítjük a szerver által adott ID-kkal,
@@ -649,6 +690,7 @@ function berloValaszt(id){
 }
 
 function goBack(){
+  valasztottBerloId = null;
   document.getElementById('step-pin').style.display = 'none';
   document.getElementById('step-valaszt').style.display = 'flex';
   pinBuffer = '';
@@ -656,13 +698,15 @@ function goBack(){
 }
 
 function pinPress(d){
-  if(pinBuffer.length >= 4) return;
+  if(pinEllenorzes || pinBuffer.length >= 4) return;
+  document.getElementById('pin-error').textContent = '';
   pinBuffer += d;
   updatePinDots();
   if(pinBuffer.length === 4) setTimeout(checkPin, 150);
 }
 
 function pinDel(){
+  if(pinEllenorzes) return;
   pinBuffer = pinBuffer.slice(0,-1);
   updatePinDots();
 }
@@ -673,28 +717,50 @@ function updatePinDots(){
   }
 }
 
-function checkPin(){
+async function checkPin(){
   const b = berlok.find(x=>x.id===valasztottBerloId);
-  if(!b){ pinBuffer=''; updatePinDots(); return; }
-  const bPin = String(b.pin||'').trim();
-  if(!bPin){
-    document.getElementById('pin-error').textContent = 'Nincs PIN beállítva! Kérd az üzemeltetőtől.';
+  const hiba = document.getElementById('pin-error');
+  if(!b || pinEllenorzes){ return; }
+  const pin = pinBuffer;
+  pinEllenorzes = true;
+  hiba.style.color = 'var(--text3)';
+  hiba.textContent = 'Belépés...';
+  let uzenet = '';
+  try{
+    const params = new URLSearchParams();
+    params.append('action', 'berloBelepes');
+    params.append('data', JSON.stringify({ id: b.id, pin: pin }));
+    const data = await kerdezJson(SCRIPT_URL, { idokorlat: 30000, ujraprobak: 0, fetchOpciok: {
+      method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: params.toString()
+    }});
+    if(valasztottBerloId !== b.id){ return; } // közben visszalépett
+    if(data.token){
+      bejelentkezettBerlo = { id: b.id, nev: b.nev };
+      bBelepoMent(data.token);
+      alkalmazAdatokat(data);
+      cacheMent();
+      bUtolsoFrissites = Date.now();
+      hiba.textContent = '';
+      indulApp();
+      return;
+    }
+    uzenet = data.error === 'HIBAS' ? 'Hibás PIN! Próbáld újra.'
+           : data.error === 'NINCS_PIN' ? 'Nincs PIN beállítva! Kérd az üzemeltetőtől.'
+           : String(data.error||'Ismeretlen hiba').replace(/^[A-Z_]+: /,'');
+  }catch(err){
+    console.error(err);
+    uzenet = err.visszafogas ? 'A rendszer túlterhelt, próbáld újra 1-2 perc múlva.' : 'Nem érhető el a szerver. Próbáld újra!';
+  }finally{
+    pinEllenorzes = false;
+    hiba.style.color = '';
     pinBuffer = '';
     updatePinDots();
-    return;
-  }
-  if(bPin === pinBuffer){
-    bejelentkezettBerlo = b;
-    indulApp();
-  } else {
-    document.getElementById('pin-error').textContent = 'Hibás PIN! Próbáld újra.';
-    pinBuffer = '';
-    updatePinDots();
-    setTimeout(()=>{ document.getElementById('pin-error').textContent=''; }, 2000);
+    if(valasztottBerloId === b.id) hiba.textContent = uzenet;
   }
 }
 
 function indulApp(){
+  document.getElementById('step-valaszt').style.display = 'none';
   document.getElementById('step-pin').style.display = 'none';
   document.getElementById('app').style.display = 'block';
   document.getElementById('app-nev').textContent = bejelentkezettBerlo.nev;
@@ -713,10 +779,13 @@ function kijelentkezes(){
   try{ bRenderKosar(); } catch(e){}
   try{ brRenderKosar(); } catch(e){}
   bejelentkezettBerlo = null;
+  bBelepoMent(''); // a belépő és a letöltött adatok is törlődnek
+  products = []; eladas = []; rendelesek = [];
   valasztottBerloId = null;
   pinBuffer = '';
   document.getElementById('app').style.display = 'none';
   document.getElementById('step-valaszt').style.display = 'flex';
+  if(!berlok.length) loadLista();
 }
 
 function showTab(t, el){
@@ -855,7 +924,7 @@ var bKosar = [];
 function bKosarKulcs(){ return 'b_kosar_' + (bejelentkezettBerlo ? bejelentkezettBerlo.id : 'x'); }
 function brKosarKulcs(){ return 'br_kosar_' + (bejelentkezettBerlo ? bejelentkezettBerlo.id : 'x'); }
 function bMentKosarLocal(){
-  try{ localStorage.setItem(bKosarKulcs(), JSON.stringify(bKosar.map(function(k){return {termekId:k.termekId,db:k.db,ar:k.ar,besar:k.besar,megjegyzes:k.megjegyzes,tipus:k.tipus};}))); } catch(e){}
+  try{ localStorage.setItem(bKosarKulcs(), JSON.stringify(bKosar.map(function(k){return {termekId:k.termekId,db:k.db,ar:k.ar,megjegyzes:k.megjegyzes,tipus:k.tipus};}))); } catch(e){}
 }
 function brMentKosarLocal(){
   try{ localStorage.setItem(brKosarKulcs(), JSON.stringify(brKosar)); } catch(e){}
@@ -874,7 +943,7 @@ function bKosarba(){
   if(!p) return;
   const kosar_db = bKosar.filter(function(k){return k.termekId===termekId;}).reduce(function(s,k){return s+k.db;},0);
   if(p.keszlet < db + kosar_db){ alert('Nincs elegendő készlet! ('+p.keszlet+' db van, kosárban már: '+kosar_db+' db)'); return; }
-  bKosar.push({termekId, db, ar, besar: p.besar, megjegyzes, tipus: currentTipus, p});
+  bKosar.push({termekId, db, ar, megjegyzes, tipus: currentTipus, p});
   bRenderKosar();
   // Kosár mentése localStorage-ba biztonságként
   bMentKosarLocal();
@@ -940,7 +1009,7 @@ async function bRogzit(){
     ujEladasok.push({
       id: 0, // a szerver adja ki a végleges ID-t
       berloId: bejelentkezettBerlo.id,
-      termekId: k.termekId, db: k.db, ar: k.ar, besar: k.besar,
+      termekId: k.termekId, db: k.db, ar: k.ar,
       datum: datum, megjegyzes: k.megjegyzes,
       tipus: k.tipus, jutalekOsszeg: jutalekOsszeg,
       jutalekStatusz: k.tipus==='vendeg' ? 'fuggoben' : '',
@@ -958,7 +1027,9 @@ async function bRogzit(){
   } catch(err){
     console.error(err);
     showSync('Mentési hiba!', true);
-    if(err.visszafogas){
+    if(err.belepes){
+      alert('Lejárt a belépésed, ezért a rögzítés NEM történt meg.\n\nAdd meg újra a PIN-t – a kosár tartalma megmaradt.');
+    } else if(err.visszafogas){
       alert('A rendszer átmenetileg túlterhelt.\n\nVárj 1-2 percet, és nyomd meg újra a Rögzítést.\n\nA kosár tartalma megmaradt, és a rögzítés nem duplikálódhat.');
     } else if(/FOGLALT/.test(err.message||'')){
       alert('Épp fut egy másik mentés.\n\nVárj 5 másodpercet, és nyomd meg újra a Rögzítést – a kosár tartalma megmaradt.');
@@ -1233,7 +1304,8 @@ function brLeadas(){
   }).catch(function(err){
     console.error(err);
     showSync('Mentési hiba!', true);
-    alert('A rendelés mentése SIKERTELEN, a kosár tartalma megmaradt.\nPróbáld újra!');
+    alert(err.belepes ? 'Lejárt a belépésed, ezért a rendelés NEM ment el.\n\nAdd meg újra a PIN-t – a kosár tartalma megmaradt.'
+                      : 'A rendelés mentése SIKERTELEN, a kosár tartalma megmaradt.\nPróbáld újra!');
   });
 }
 
@@ -1337,15 +1409,6 @@ function bRenderJutalek(){
   }).join('');
 }
 
-// INDULÁS: előbb a mentett adatok (azonnali megjelenés), aztán a friss
-(function(){
-  const voltCache = cacheBetolt();
-  if(voltCache){ try{ renderBerloList(); }catch(e){} }
-  // Friss mentett adatnál nem indítunk felesleges hálózati kérést
-  if(voltCache && bCacheKoraMp() < 120){ return; }
-  loadData(voltCache);
-})();
-
 // ---------- FRISSÍTÉSI STRATÉGIA ----------
 // Nincs háttéridőzítő: csak akkor töltünk friss adatot, amikor a bérlő
 // visszatér az alkalmazáshoz, és akkor is legfeljebb 5 percenként egyszer.
@@ -1355,15 +1418,38 @@ var B_MIN_FRISSITES_MP = 300;
 
 function bFrissitHaKell(){
   if(visszafogasAktiv()) return;
-  if(bKosar.length || brKosar.length) return;
+  if(!bejelentkezettBerlo || bKosar.length || brKosar.length) return;
   if(document.visibilityState !== 'visible') return;
   if((Date.now() - bUtolsoFrissites)/1000 < B_MIN_FRISSITES_MP) return;
   bUtolsoFrissites = Date.now();
-  loadData(true);
+  loadData();
 }
 
 document.addEventListener('visibilitychange', bFrissitHaKell);
 window.addEventListener('focus', bFrissitHaKell);
+
+// INDULÁS
+(function(){
+  // A nevek azonnal látszanak a legutóbbi listából, közben frissülnek
+  try{ listaAtvesz(JSON.parse(localStorage.getItem(B_LISTA_KULCS) || '[]')); }catch(e){}
+  if(berlok.length) renderBerloList();
+  // Oldalfrissítés után nem kell újra PIN, amíg a lap nyitva van
+  try{
+    const m = JSON.parse(sessionStorage.getItem(B_BELEPO_KULCS) || 'null');
+    if(m && m.token && m.berlo && m.berlo.id){
+      const ido = cacheBetolt();
+      if(ido){
+        bToken = m.token;
+        bejelentkezettBerlo = m.berlo;
+        indulApp();
+        // Friss mentett adatnál nem indítunk felesleges hálózati kérést
+        if(Date.now() - ido > 120000) loadData(); else bUtolsoFrissites = ido;
+        return;
+      }
+    }
+  }catch(e){ console.error(e); }
+  loadLista(berlok.length > 0);
+})();
 </script>
 </body>
 </html>

@@ -33,6 +33,7 @@ th{color:var(--text3);font-weight:500;font-size:11px;text-transform:uppercase;le
 <div class="wrap">
 <h1>Raktár sebességmérés</h1>
 <div class="sub">Megméri, hol megy el az idő a betöltésnél. Futtasd ott, ahol lassú (gépen és telefonon is).</div>
+<input type="password" id="jelszo" autocomplete="current-password" placeholder="Admin jelszó" style="width:100%;padding:14px;font:16px inherit;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text)">
 <button id="start" onclick="futtat()">Mérés indítása</button>
 <div class="lep" id="lep"></div>
 <div id="eredmeny"></div>
@@ -45,11 +46,20 @@ const mp = ms => (ms/1000).toFixed(2) + ' mp';
 const kb = b => b < 1024*1024 ? (b/1024).toFixed(0)+' KB' : (b/1048576).toFixed(2)+' MB';
 function szin(ms, jo, rossz){ return ms < jo ? 'ok' : (ms < rossz ? 'kozepes' : 'rossz'); }
 
+let token = '';
+// A mérés is csak belépés után kap adatot
+async function belep(){
+  const res = await fetch(SCRIPT_URL, {method:'POST', body:new URLSearchParams({action:'adminBelepes', data:JSON.stringify({jelszo:$('jelszo').value})})});
+  const d = await res.json();
+  token = d.token || '';
+  if(!token) throw new Error(d.error === 'HIBAS' ? 'Hibás jelszó!' : (d.error || 'Nem sikerült belépni'));
+}
+
 async function meres(action){
   const t0 = performance.now();
   let res, szoveg = '', http = 0, tipus = '';
   try{
-    res = await fetch(SCRIPT_URL + '?action=' + action, {cache:'no-store'});
+    res = await fetch(SCRIPT_URL + '?action=' + action + (token ? '&token=' + encodeURIComponent(token) : ''), {cache:'no-store'});
     http = res.status;
     tipus = res.headers.get('content-type') || '';
     szoveg = await res.text();
@@ -87,6 +97,8 @@ async function futtat(){
       $('lep').textContent=''; $('start').disabled=false; return;
     }
     naplo.backend = p1.adat.verzio;
+
+    await belep();
 
     // 2. getAll - a tényleges napi betöltés
     $('lep').textContent = '2/4 · Teljes adatbetöltés mérése... (ez tarthat egy ideig)';
@@ -135,7 +147,7 @@ function kiir(n, g, d, l, p1, p2){
     (n.szerverMs!=null?'<div class="sor"><span>Ebből szerveroldali munka</span><b>'+mp(n.szerverMs)+'</b></div>':'')+
     (halozatMs!=null?'<div class="sor"><span>Ebből hálózat + Google</span><b>'+mp(halozatMs)+'</b></div>':'')+
     '<div class="sor"><span>Lomtár külön</span><b>'+mp(n.lomtarMs)+' · '+kb(n.lomtarBajt)+'</b></div>'+
-    '<div class="sor"><span>Backend verzió</span><b class="'+(n.backend==='5.5'?'ok':'kozepes')+'">'+(n.backend||'?')+(n.backend==='5.5'?'':' (elvárt: 5.5)')+'</b></div>'+
+    '<div class="sor"><span>Backend verzió</span><b class="'+'ok'+'">'+(n.backend||'?')+'</b></div>'+
     '<div class="sor"><span>Kapcsolat típusa</span><b>'+n.kapcsolat+'</b></div>'+
     '</div>';
 
